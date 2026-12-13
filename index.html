@@ -8,7 +8,7 @@
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{width:100%;height:100%;background:#000;color:#bceeff;overflow:hidden;font-family:system-ui,sans-serif;user-select:none}
 canvas{display:block;width:100%;height:100%}
-#st{position:fixed;top:10px;right:12px;font-size:12px;background:rgba(14,42,66,.75);border:1px solid rgba(56,189,248,.4);padding:5px 11px;border-radius:999px;z-index:10;max-width:75vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#st{position:fixed;top:10px;right:12px;font-size:12px;background:rgba(14,42,66,.82);border:1px solid rgba(56,189,248,.45);padding:5px 11px;border-radius:999px;z-index:10;max-width:75vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #camBox{position:fixed;top:46px;left:12px;width:96px;height:120px;border-radius:12px;overflow:hidden;border:1px solid rgba(56,189,248,.45);opacity:0.25;z-index:10;pointer-events:none}
 #camBox video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
 </style>
@@ -23,7 +23,7 @@ const GEMINI_API_KEY = "AQ.Ab8RN6LOkQ0h2RKXAmOg_nThiA8adCFxrLmO4OFPTH1iOQmR_g";
 const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-const IDLE_TIMEOUT_MS = 4 * 60 * 1000; // 4 دقائق
+const IDLE_TIMEOUT_MS = 4 * 60 * 1000;
 const STORAGE_KEY = "mini_robot_memory_v1";
 
 const c = document.getElementById('c');
@@ -34,9 +34,9 @@ const vid = document.getElementById('vid');
 
 const COL = '#45b8f5';
 const VOICE_LEVELS = {
-  whisper: {mouthScale:0.45, speed:9.5, baseOpen:0.04, pitch:0.85, rate:0.92, volume:0.45},
-  normal:  {mouthScale:1.0,  speed:9.5, baseOpen:0.08, pitch:1.0,  rate:1.0,  volume:0.9},
-  shout:   {mouthScale:1.75, speed:9.5, baseOpen:0.16, pitch:1.2,  rate:1.15, volume:1.0}
+  whisper: {mouthScale:0.45, speed:9.5, baseOpen:0.04, pitch:0.72, rate:0.9,  volume:0.45},
+  normal:  {mouthScale:1.0,  speed:9.5, baseOpen:0.08, pitch:0.82, rate:0.98, volume:0.9},
+  shout:   {mouthScale:1.75, speed:9.5, baseOpen:0.16, pitch:0.95, rate:1.1,  volume:1.0}
 };
 const TARGETS = {
   normal:    {w:1.0,  h:1.0,  tilt:0,     squish:0,     arch:0, heart:0, smile:0,    party:0},
@@ -63,12 +63,7 @@ function loadMemory(){
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) return JSON.parse(raw);
   } catch(e){}
-  return {
-    robotName: "",
-    primaryUserName: "",
-    knownPeople: [], // [{ name, note, snapshot }]
-    notes: []
-  };
+  return { robotName: "", primaryUserName: "", knownPeople: [], notes: [] };
 }
 
 let memory = loadMemory();
@@ -96,13 +91,15 @@ let busyRequest = false;
 let isSleepingNight = false;
 let permissionsInitialized = false;
 let stream = null;
+let lastSpokenText = "";
+let lastSpokenAt = 0;
 
 function setSt(m){ st.textContent = m; }
 function lerp(a,b,k){ return a + (b - a) * k; }
 
 function isNightSleepWindow(){
   const hr = new Date().getHours();
-  return hr >= 0 && hr < 9; // من 12 منتصف الليل حتى 9 صباحاً
+  return hr >= 0 && hr < 9;
 }
 
 function applySleepStateIfNeeded(){
@@ -110,6 +107,7 @@ function applySleepStateIfNeeded(){
   if (night){
     isSleepingNight = true;
     conversationActive = false;
+    stopRecognizer(true);
     clearTimeout(idleTimer);
     stopGramophone();
     chemActive = false;
@@ -129,8 +127,7 @@ function applySleepStateIfNeeded(){
 }
 
 function setMood(m){
-  if (isSleepingNight) return;
-  if (!TARGETS[m]) return;
+  if (isSleepingNight || !TARGETS[m]) return;
   mood = m;
 }
 
@@ -143,10 +140,7 @@ function triggerReadBook(){
   if (isSleepingNight) return;
   if (bookTimer) clearTimeout(bookTimer);
   bookTarget = 1;
-  bookTimer = setTimeout(() => {
-    bookTarget = 0;
-    bookTimer = null;
-  }, 4500);
+  bookTimer = setTimeout(() => { bookTarget = 0; bookTimer = null; }, 4500);
 }
 
 function pickNextSongIndex(){
@@ -565,8 +559,7 @@ function drawChemAndExplosion(cx, cy, u){
       ctx.beginPath(); ctx.arc(Math.sin(i * 2.1 + time * 8) * 10 * u, (4 - prog * 34) * u, (2 + prog * 2.5) * u, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
-  }
-  if (boomFlash > 0.01){
+    if (boomFlash > 0.01){
     ctx.save();
     ctx.globalAlpha = Math.min(0.65, boomFlash * 0.65);
     ctx.fillStyle = '#7dd3fc';
@@ -611,11 +604,10 @@ function drawAcc(lx, rx, ey, my, u){
   drawMusicNotes(u);
 }
 
-// نشاط تلقائي في وضع الانتظار (أقل من دقيقة بحد أقصى للوضع الواحد، وأفعال عادية بدون مفاجآت حزن/خوف)
 function runIdleActivity(){
-  if (isSleepingNight || conversationActive) return;
+  if (isSleepingNight || conversationActive || speaking || busyRequest) return;
   const now = Date.now();
-  if (now - lastIdleActionAt < 18000) return;
+  if (now - lastIdleActionAt < 25000) return;
   lastIdleActionAt = now;
 
   const friendlyMoods = ['normal', 'happy', 'love', 'celebrate'];
@@ -635,8 +627,7 @@ function runIdleActivity(){
     teaTarget = Math.random() < 0.35 ? 1 : 0;
   }
 
-  // إرجاع الوضع لطبيعي خلال أقل من دقيقة (مثلاً 22 إلى 45 ثانية)
-  const durationMs = 22000 + Math.floor(Math.random() * 23000);
+  const durationMs = 22000 + Math.floor(Math.random() * 20000);
   setTimeout(() => {
     if (!conversationActive && !isSleepingNight){
       setMood('normal');
@@ -658,7 +649,7 @@ function loop(){
       conversationActive = false;
       setMood('normal');
       closedEyes = false;
-      setSt(memory.robotName ? `في انتظار نداء "${memory.robotName}"` : 'في انتظار تسميتي');
+      setSt(memory.robotName ? `في انتظار "${memory.robotName}"` : 'في انتظار تسميتي');
     }
 
     if (!conversationActive && !isSleepingNight){
@@ -713,22 +704,124 @@ function blinkOnce(cb){
   }, 2500 + Math.random() * 3500);
 })();
 
-function say(txt){
-  if (isSleepingNight) return;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, recShouldListen = false, recActive = false, restartTimer = null;
+
+function stopRecognizer(permanent){
+  if (permanent) recShouldListen = false;
+  clearTimeout(restartTimer);
+  recActive = false;
+  if (rec){
+    try { rec.abort(); } catch(e){ try { rec.stop(); } catch(e2){} }
+  }
+}
+
+function ensureRecognizer(){
+  if (!SR || rec) return;
+  rec = new SR();
+  rec.lang = 'ar-EG';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+
+  rec.onstart = () => {
+    recActive = true;
+    if (!speaking && !busyRequest && !isSleepingNight){
+      setSt(memory.robotName ? `يسمع (${memory.robotName})` : 'يسمع لتسميته');
+    }
+  };
+
+  rec.onresult = e => {
+    const t = (e.results[0][0].transcript || '').trim();
+    if (!t || speaking || busyRequest) return;
+    const now = Date.now();
+    if (normalizeArabic(t) === normalizeArabic(lastSpokenText) && now - lastSpokenAt < 6000) return;
+    handleSpokenText(t);
+  };
+
+  rec.onend = () => {
+    recActive = false;
+    clearTimeout(restartTimer);
+    if (recShouldListen && !speaking && !busyRequest && !isSleepingNight){
+      restartTimer = setTimeout(() => {
+        if (recShouldListen && !speaking && !busyRequest && !isSleepingNight && !recActive){
+          try { rec.start(); } catch(e){}
+        }
+      }, 900);
+    }
+  };
+
+  rec.onerror = ev => {
+    recActive = false;
+    clearTimeout(restartTimer);
+    if (ev && ev.error === 'not-allowed'){
+      setSt('إذن الميكروفون مرفوض');
+      recShouldListen = false;
+      return;
+    }
+    if (recShouldListen && !speaking && !busyRequest && !isSleepingNight){
+      restartTimer = setTimeout(() => {
+        if (recShouldListen && !speaking && !busyRequest && !isSleepingNight && !recActive){
+          try { rec.start(); } catch(e){}
+        }
+      }, 1200);
+    }
+  };
+}
+
+function startRecognizer(){
+  if (!SR || isSleepingNight) return;
+  ensureRecognizer();
+  recShouldListen = true;
+  if (speaking || busyRequest || recActive) return;
+  clearTimeout(restartTimer);
+  try { rec.start(); } catch(e){}
+}
+
+function pickMaleOrDeepVoice(){
+  if (!('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const arVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('ar'));
+  const maleHints = ['male', 'tarik', 'tariq', 'hamed', 'naayef', 'salma', 'maged', 'amr', 'omar', 'ahmed'];
+  const maleMatch = arVoices.find(v => maleHints.some(h => (v.name || '').toLowerCase().includes(h)));
+  return maleMatch || arVoices[0] || null;
+}
+
+function say(txt, onDone){
+  if (isSleepingNight){ if (onDone) onDone(); return; }
+  lastSpokenText = txt;
+  lastSpokenAt = Date.now();
+  stopRecognizer(false);
+
   const vl = VOICE_LEVELS[voiceLevel] || VOICE_LEVELS.normal;
   if (!('speechSynthesis' in window)){
     speaking = true;
-    setTimeout(() => { speaking = false; }, 1800);
+    setTimeout(() => { speaking = false; if (onDone) onDone(); startRecognizer(); }, 1600);
     return;
   }
+
   window.speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(txt);
+  const chosenVoice = pickMaleOrDeepVoice();
+  if (chosenVoice) u.voice = chosenVoice;
   u.lang = 'ar-EG';
   u.pitch = vl.pitch;
   u.rate = vl.rate;
   u.volume = vl.volume;
-  u.onstart = () => { speaking = true; };
-  u.onend = u.onerror = () => { speaking = false; };
+
+  let finished = false;
+  const finishSpeak = () => {
+    if (finished) return;
+    finished = true;
+    speaking = false;
+    if (onDone) onDone();
+    if (!isSleepingNight && !busyRequest){
+      setTimeout(() => startRecognizer(), 750);
+    }
+  };
+
+  u.onstart = () => { speaking = true; stopRecognizer(false); };
+  u.onend = u.onerror = finishSpeak;
+  setTimeout(finishSpeak, Math.max(2200, txt.length * 95));
   window.speechSynthesis.speak(u);
 }
 
@@ -782,6 +875,7 @@ function touchSession(){
 async function askGemini(userText, needVision){
   if (isSleepingNight || busyRequest) return;
   busyRequest = true;
+  stopRecognizer(false);
   touchSession();
   setSt('يفكر...');
 
@@ -797,7 +891,7 @@ async function askGemini(userText, needVision){
 - ملاحظات محفوظة: "${(memory.notes || []).slice(-8).join(' | ')}"
 
 قواعد مهمة:
-1. رد بالعربية الطبيعية المختصرة والواضحة لتناسب النطق الصوتي.
+1. رد بالعربية الطبيعية المختصرة والواضحة لتناسب النطق الصوتي، وتجنب تكرار عبارة "تماماً أنا معك" إلا إذا كانت مناسبة فعلاً.
 2. إذا قال المستخدم اسمًا لك (مثل "هسميك..." أو "اسمك...") استخرج الاسم في حقل setRobotName.
 3. إذا قال المستخدم اسمه أو اسم شخص آخر أو طلب حفظ اسمه/وجهه، احفظ الاسم في setUserName أو addPerson.
 4. إذا كانت هناك صورة من الكاميرا ومطلوب وصف ما فيها أو التعرف على شخص/شيء، صفه بوضوح بناءً على الصورة والذاكرة.
@@ -833,6 +927,14 @@ async function askGemini(userText, needVision){
     });
 
     const data = await res.json();
+    if (!res.ok || data.error){
+      const errMsg = data?.error?.message || `HTTP ${res.status}`;
+      setSt(`خطأ API: ${errMsg.slice(0, 28)}`);
+      busyRequest = false;
+      say(`حصل خطأ من الخدمة: ${errMsg.slice(0, 60)}`);
+      return;
+    }
+
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
     const cleaned = rawText.replace(/```json|```/gi, '').trim();
 
@@ -841,7 +943,7 @@ async function askGemini(userText, needVision){
       const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
       parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
     } catch(e){
-      parsed = { reply: cleaned || "تمام، أنا معاك." };
+      parsed = { reply: cleaned || "أهلاً بك، ماذا تريد؟" };
     }
 
     if (parsed.setRobotName){
@@ -884,18 +986,18 @@ async function askGemini(userText, needVision){
       case 'teacup': teaTarget = teaTarget > 0.5 ? 0 : 1; break;
     }
 
-    const finalReply = parsed.reply || "تمام.";
+    const finalReply = parsed.reply || "نعم، أنا جاهز.";
     chatHistory.push({ role: "user", text: userText });
     chatHistory.push({ role: "model", text: finalReply });
 
     touchSession();
     setSt(memory.robotName ? `${memory.robotName} (نشط)` : 'نشط');
+    busyRequest = false;
     say(finalReply);
   } catch(err){
-    setSt('خطأ اتصال');
-    say("حصلت مشكلة في الاتصال دلوقتي.");
-  } finally {
+    setSt('خطأ شبكة');
     busyRequest = false;
+    say("حصلت مشكلة في الاتصال بالشبكة.");
   }
 }
 
@@ -904,14 +1006,12 @@ function handleSpokenText(transcript){
   const text = (transcript || '').trim();
   if (!text) return;
 
-  // لو الروبوت لسه ملوش اسم، أي كلام أو تسمية يبدأ جلسة لتحديد اسمه أو التفاعل معه
   if (!memory.robotName){
     conversationActive = true;
     askGemini(text, wantsCameraVision(text));
     return;
   }
 
-  // لو المحادثة مش شغالة، مش هيرد إلا لما تناديه باسمه الأول
   if (!conversationActive){
     if (isCallingRobot(text)){
       conversationActive = true;
@@ -921,39 +1021,8 @@ function handleSpokenText(transcript){
     return;
   }
 
-  // المحادثة شغالة بالفعل
   touchSession();
   askGemini(text, wantsCameraVision(text));
-}
-
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, recKeepAlive = true;
-
-function startRecognizer(){
-  if (!SR || isSleepingNight) return;
-  try {
-    if (!rec){
-      rec = new SR();
-      rec.lang = 'ar-EG';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onresult = e => {
-        const t = e.results[0][0].transcript;
-        handleSpokenText(t);
-      };
-      rec.onend = () => {
-        if (recKeepAlive && !isSleepingNight){
-          setTimeout(() => { try { rec.start(); } catch(e){} }, 180);
-        }
-      };
-      rec.onerror = () => {
-        if (recKeepAlive && !isSleepingNight){
-          setTimeout(() => { try { rec.start(); } catch(e){} }, 600);
-        }
-      };
-    }
-    rec.start();
-  } catch(e){}
 }
 
 async function initMediaOnce(){
@@ -968,26 +1037,28 @@ async function initMediaOnce(){
     }
   } catch(e){}
 
-  startRecognizer();
-
   if (!memory.robotName){
     conversationActive = true;
     touchSession();
     setSt('في انتظار تسميتي');
-    say("أهلاً! أنا لسه من غير اسم، تحب تسميني إيه؟");
+    say("أهلاً بك، أنا روبوت بدون اسم، تحب تسميني إيه؟");
   } else {
-    setSt(`قل "${memory.robotName}" لبدء الكلام`);
+    setSt(`نادِ ${memory.robotName}`);
+    startRecognizer();
   }
 }
 
-// طلب الأذونات مرة واحدة تلقائياً وعند أول لمسة لو المتصفح قيد التشغيل التلقائي
+if ('speechSynthesis' in window){
+  window.speechSynthesis.onvoiceschanged = () => { pickMaleOrDeepVoice(); };
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   initMediaOnce();
 });
 c.addEventListener('pointerdown', () => {
   if (!permissionsInitialized){
     initMediaOnce();
-  } else if (!isSleepingNight){
+  } else if (!isSleepingNight && !speaking && !busyRequest){
     startRecognizer();
   }
 });
